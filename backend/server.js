@@ -7,7 +7,7 @@ const cors = require('cors');
 const {
   ensureDatabaseSchema,
   checkDatabaseHealth,
-  databaseName,
+  getDatabaseName,
 } = require('./config/db');
 const { SAMPLE_STUDENTS } = require('./config/seedData');
 const studentRoutes = require('./routes/studentRoutes');
@@ -79,7 +79,7 @@ app.get('/api/health', async (req, res) => {
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
       database: {
-        name: dbHealth.database || databaseName,
+        name: dbHealth.database || getDatabaseName(),
         status: dbHealth.connected ? 'CONNECTED' : 'DISCONNECTED',
         ...(dbHealth.latencyMs !== undefined && { latencyMs: dbHealth.latencyMs }),
         ...(dbHealth.error && { error: dbHealth.error }),
@@ -88,15 +88,47 @@ app.get('/api/health', async (req, res) => {
   });
 });
 
-// Student REST API routes
-app.use('/api/students', studentRoutes);
+let schemaInitPromise = null;
+
+function ensureInitialized() {
+  if (process.env.NODE_ENV === 'test') {
+    return Promise.resolve();
+  }
+  if (!schemaInitPromise) {
+    const autoSeed = String(process.env.AUTO_SEED_ON_INIT || 'true').toLowerCase() !== 'false';
+    schemaInitPromise = ensureDatabaseSchema({
+      seedOnNewTable: autoSeed,
+      seedRecords: SAMPLE_STUDENTS,
+    }).catch((err) => {
+      schemaInitPromise = null;
+      throw err;
+    });
+  }
+  return schemaInitPromise;
+}
+
+// Student REST API routes (lazily ensure schema exists on serverless cold starts)
+app.use(
+  '/api/students',
+  async (req, res, next) => {
+    try {
+      await ensureInitialized();
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  },
+  studentRoutes
+);
 
 // 404 handler for unmatched API routes
 app.use('/api', notFoundHandler);
 
-// Serve built React frontend in production or when explicitly enabled
+// Serve built React frontend in single-server deployments (disabled on Vercel Services)
 const shouldServeFrontend =
-  process.env.SERVE_FRONTEND !== 'false' && fs.existsSync(FRONTEND_INDEX_FILE);
+  !process.env.VERCEL &&
+  process.env.SERVE_FRONTEND !== 'false' &&
+  fs.existsSync(FRONTEND_INDEX_FILE);
 
 if (shouldServeFrontend) {
   app.use(express.static(FRONTEND_DIST_DIR));
@@ -127,14 +159,10 @@ app.use(errorHandler);
  */
 async function startServer() {
   try {
-    const autoSeed = String(process.env.AUTO_SEED_ON_INIT || 'true').toLowerCase() !== 'false';
-    const schemaInfo = await ensureDatabaseSchema({
-      seedOnNewTable: autoSeed,
-      seedRecords: SAMPLE_STUDENTS,
-    });
+    const schemaInfo = await ensureInitialized();
     console.log(
-      `MySQL connected (${schemaInfo.database})${
-        schemaInfo.tableCreated ? ` — initialized table (${schemaInfo.seededCount} sample records seeded)` : ''
+      `MySQL connected (${schemaInfo?.database || getDatabaseName()})${
+        schemaInfo?.tableCreated ? ` — initialized table (${schemaInfo.seededCount} sample records seeded)` : ''
       }.`
     );
 
@@ -160,4 +188,4 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { app, startServer };
+module.exports = app;

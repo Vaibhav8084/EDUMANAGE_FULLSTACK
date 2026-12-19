@@ -10,7 +10,7 @@ process.env.SERVE_FRONTEND = 'false';
 const { after, before, describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { ensureDatabaseSchema, pool } = require('../config/db');
-const { app } = require('../server');
+const app = require('../server');
 
 let server;
 let baseUrl;

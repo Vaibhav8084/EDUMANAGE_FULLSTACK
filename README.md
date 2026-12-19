@@ -26,6 +26,7 @@ A production-ready **Full Stack Student Management System** built with **React.j
 ```text
 student-management-system/
 ├── package.json                  # Unified root scripts (install:all, db:setup, dev, build, start, test)
+├── vercel.json                   # Vercel Services multi-service config (Vite frontend + Express backend)
 ├── scripts/dev.js                # Cross-platform concurrent API + Vite launcher
 ├── Dockerfile                    # Multi-stage production Docker image
 ├── render.yaml                   # Render single-service deployment blueprint
@@ -53,7 +54,6 @@ student-management-system/
 └── frontend/
     ├── index.html
     ├── vite.config.js            # Vite + Tailwind v4 + /api dev proxy
-    ├── vercel.json               # Vercel SPA rewrite configuration
     └── src/
         ├── App.jsx
         ├── data/constants.js
@@ -158,7 +158,17 @@ Then open `http://localhost:5000`.
 
 ## Cloud Deployment Guide
 
-### Option A: Single-Service Deployment (Render / Railway / Docker)
+### Option A: Vercel Multi-Service Deployment (Recommended for Vercel)
+This repository includes a root `vercel.json` configured with **Vercel Services** (currently in Beta on all plans) to deploy `frontend/` (Vite SPA) and `backend/` (Express API) together as one Vercel project under a single domain:
+1. Provision a managed MySQL 8 database (e.g., via Vercel Marketplace, Railway, Aiven, or TiDB Cloud).
+2. Set environment variables in your Vercel project:
+   - `DATABASE_URL=mysql://<user>:<password>@<host>:<port>/<database>`
+   - `DB_SSL=true` (if required by your MySQL provider)
+   - `AUTO_SEED_ON_INIT=true`
+3. Test locally with `vercel dev` (or `vercel dev -L`), then deploy with `vercel` or Git integration.
+   - Public traffic to `/api/(.*)` routes to `backend`, and `/(.*)` routes to `frontend` with SPA fallback to `/index.html`.
+
+### Option B: Single-Service Container / PaaS Deployment (Render / Railway / Docker)
 1. Provision a managed MySQL 8 database (e.g., **Railway MySQL**, **Aiven for MySQL**, or **TiDB Cloud**).
 2. Connect this repository to **Render** (`render.yaml` included) or **Railway** (`railway.json` included), or build the `Dockerfile`.
 3. Set environment variables:
@@ -167,7 +177,3 @@ Then open `http://localhost:5000`.
    - `DB_SSL=true` (if required by your managed MySQL provider)
    - `CORS_ORIGIN=*`
 4. Deploy! Express builds/serves `frontend/dist` and `/api/*` from the same domain.
-
-### Option B: Split Deployment (Vercel Frontend + Render/Railway Backend)
-1. Deploy `backend/` as a Node Web Service with `DATABASE_URL` and `CORS_ORIGIN=https://your-vercel-app.vercel.app`.
-2. Deploy `frontend/` to **Vercel** (`frontend/vercel.json` included) and set `VITE_API_BASE_URL=https://your-backend-service.onrender.com/api`.

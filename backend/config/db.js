@@ -57,8 +57,20 @@ function resolveDbConfig() {
       throw new Error('DATABASE_URL must include a database name in the path');
     }
 
-    const sslParam = (parsed.searchParams.get('ssl-mode') || parsed.searchParams.get('ssl') || '').toLowerCase();
-    const enableSsl = useSslByEnv || sslParam === 'required' || sslParam === 'true';
+    const rawSslParam = (parsed.searchParams.get('ssl-mode') || parsed.searchParams.get('ssl') || '').trim();
+    const sslParam = rawSslParam.toLowerCase();
+    let parsedSslConfig = null;
+    if (rawSslParam.startsWith('{')) {
+      try {
+        parsedSslConfig = JSON.parse(rawSslParam);
+      } catch {
+        parsedSslConfig = null;
+      }
+    }
+    const enableSsl =
+      useSslByEnv ||
+      Boolean(parsedSslConfig) ||
+      ['required', 'true', 'verify_identity', 'verify_ca'].includes(sslParam);
 
     return {
       isUrlConfig: true,
@@ -72,7 +84,7 @@ function resolveDbConfig() {
       queueLimit: 0,
       dateStrings: ['DATE'],
       ...(enableSsl && {
-        ssl: {
+        ssl: parsedSslConfig || {
           rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false',
         },
       }),
@@ -108,9 +120,43 @@ function resolveDbConfig() {
   };
 }
 
-const resolvedConfig = resolveDbConfig();
-const { isUrlConfig, ...poolOptions } = resolvedConfig;
-const pool = mysql.createPool(poolOptions);
+let poolInstance = null;
+let resolvedMeta = null;
+
+function getPoolContext() {
+  if (!poolInstance || !resolvedMeta) {
+    const config = resolveDbConfig();
+    const { isUrlConfig, ...poolOptions } = config;
+    if (!process.env.DB_CONNECTION_LIMIT && process.env.VERCEL) {
+      poolOptions.connectionLimit = 5;
+    }
+    poolInstance = mysql.createPool(poolOptions);
+    resolvedMeta = { isUrlConfig, poolOptions };
+  }
+  return { instance: poolInstance, ...resolvedMeta };
+}
+
+const pool = {
+  query: (...args) => getPoolContext().instance.query(...args),
+  execute: (...args) => getPoolContext().instance.execute(...args),
+  getConnection: (...args) => getPoolContext().instance.getConnection(...args),
+  async end() {
+    if (poolInstance) {
+      const current = poolInstance;
+      poolInstance = null;
+      resolvedMeta = null;
+      await current.end();
+    }
+  },
+};
+
+function getDatabaseName() {
+  try {
+    return getPoolContext().poolOptions.database;
+  } catch {
+    return process.env.DB_NAME || '';
+  }
+}
 
 /**
  * Create the target database (when privileged), ensure the `students` table
@@ -119,6 +165,7 @@ const pool = mysql.createPool(poolOptions);
  * @returns {Promise<{ database: string, tableCreated: boolean, seededCount: number }>}
  */
 async function ensureDatabaseSchema({ seedOnNewTable = false, seedRecords = [] } = {}) {
+  const { instance, isUrlConfig, poolOptions } = getPoolContext();
   const dbName = poolOptions.database;
   if (!/^[A-Za-z0-9_]+$/.test(dbName)) {
     throw new Error(`Invalid database name "${dbName}"`);
@@ -145,7 +192,7 @@ async function ensureDatabaseSchema({ seedOnNewTable = false, seedRecords = [] }
     }
   }
 
-  const connection = await pool.getConnection();
+  const connection = await instance.getConnection();
   try {
     await connection.ping();
 
@@ -238,18 +285,21 @@ async function verifyDatabaseConnection() {
 async function checkDatabaseHealth() {
   const start = Date.now();
   let connection;
+  let dbName = '';
   try {
-    connection = await pool.getConnection();
+    const context = getPoolContext();
+    dbName = context.poolOptions.database;
+    connection = await context.instance.getConnection();
     await connection.query('SELECT 1 AS ok');
     return {
       connected: true,
-      database: poolOptions.database,
+      database: dbName,
       latencyMs: Date.now() - start,
     };
   } catch (error) {
     return {
       connected: false,
-      database: poolOptions.database,
+      database: dbName,
       error: error.code || 'DB_CONNECTION_ERROR',
     };
   } finally {
@@ -261,7 +311,7 @@ async function checkDatabaseHealth() {
 
 module.exports = {
   pool,
-  databaseName: poolOptions.database,
+  getDatabaseName,
   ensureDatabaseSchema,
   verifyDatabaseConnection,
   checkDatabaseHealth,
